@@ -1,0 +1,718 @@
+library(tidyverse)
+library(DESeq2)
+library(pheatmap)
+library(data.table)
+library(AnnotationDbi)
+library(org.Hs.eg.db)
+library(org.Mm.eg.db)
+library(biomaRt)
+library(EnhancedVolcano)
+library(PCAtools)
+library(RColorBrewer)
+library(msigdbr)
+library(GSEABase)
+library(msigdb)
+library(ExperimentHub)
+library(enrichplot)
+library(ggrepel)
+library(DOSE)
+library(scales)
+library(ReactomePA)
+library(rWikiPathways)
+library(ggVennDiagram)
+library(VennDiagram)
+library(limma)
+library(biobroom)
+library(RankProd)
+library(clusterProfiler)
+library(genekitr)
+library(ggtangle)
+library(ggridges)
+library(fgsea)
+#library(multienrichjam)
+
+fig_path <- "Figures/"
+table_path <- "Tables/"
+
+# Convenience functions
+save_figure <- function(plots, name, type = "png", width, height, res) {
+  if (type == "png") {
+    png(paste0(fig_path, name, ".", type),
+        width = width, height = height, units = "in", res = 200)
+  } else {
+    pdf(paste0(fig_path, name, ".", type),
+      width = width, height = height)
+}
+print(plots)
+dev.off()
+}
+
+matrix <- read.csv("EB_D_U_MPF_vs_PBS_maxmore3_total_counts_wo.csv", row.names = 1, )
+
+
+###########################   Mouse to human conversion ###############################
+
+mouse_human_genes <- read.csv("http://www.informatics.jax.org/downloads/reports/HOM_MouseHumanSequence.rpt",sep="\t")
+
+# separate human and mouse 
+mouse <- split.data.frame(mouse_human_genes,mouse_human_genes$Common.Organism.Name)[[2]]
+human <- split.data.frame(mouse_human_genes,mouse_human_genes$Common.Organism.Name)[[1]]
+
+# remove some columns
+mouse <- mouse[,c(1,4)]
+human <- human[,c(1,4)]
+
+# merge the 2 dataset  (note that the human list is longer than the mouse one)
+mh_data <- merge.data.frame(mouse,human,by = "DB.Class.Key",all.y = TRUE) 
+
+
+m.R.WT<-merge(matrix,mh_data,by.x=0,by.y="Symbol.x")
+
+##m.R.WT<-cbind(m.R.WT[,1], data.frame(m.R.WT,row.names=NULL))
+
+colnames(m.R.WT)[1]<-"Symbol"
+
+entrezlist.WT<-AnnotationDbi::select(org.Hs.eg.db, keys=m.R.WT[,"Symbol.y"],
+                 columns=c("ENTREZID"), keytype="SYMBOL")
+                 
+                 
+m.R.WT<-merge(entrezlist.WT,m.R.WT,by.x="SYMBOL",by.y="Symbol.y")
+
+m.R.WT<-na.omit(m.R.WT)
+
+m.R.WT<-m.R.WT[!duplicated(m.R.WT$SYMBOL), ]
+
+row.names(m.R.WT)<-m.R.WT[,1]
+
+matrix.ex <- m.R.WT[,4:21]
+
+coldata <- read.csv("Mouse_microfiber_meta_fiber_wo.csv", row.names = 1,)
+coldata$Group<-as.factor(coldata$Group)
+
+annot_colors=list(Group=c(D_MPF="magenta", U_MPF="steelblue1",PBS="grey70"))
+
+pheatmap(matrix.ex,  color = colorRampPalette(c("blue", "white", "magenta"))(100) ,
+ scale = "row", cluster_rows=T, show_rownames=F,
+annotation_colors = annot_colors, cluster_cols=T, annotation_col=coldata,
+ filename = paste(fig_path, "Microfiber  Reg Heatmap raw.png", sep=""))
+ 
+ p.raw <- pca(matrix.ex, metadata = coldata,
+ removeVar = 0.1)
+ 
+ plot <- biplot(p.raw, colby = "Group",
+ lab = rownames(coldata$Group), colkey = annot_colors$Group,
+    labSize = 5, pointSize = 8, sizeLoadingsNames = 8, legendPosition = "right", axisLabSize = 16, subtitleLabSize = 16,
+  legendLabSize = 16,legendTitleSize = 18,legendIconSize = 8,
+    ellipse = T,xlim = c(-1000000,1000000), ylim = c(-250000,250000) )
+
+ 
+ save_figure(plot, "PCA Microfiber  raw count", width = 12, height = 10)
+ 
+ m<-as.matrix(matrix.ex)
+
+m_D_MPF <- m[,1:12]
+
+m_U_MPF <- m[,c(7:18)]
+
+dds <- DESeqDataSetFromMatrix(countData = m, colData = coldata, design = ~ 0+Group, tidy=F)
+
+dds <- DESeq(dds)
+
+dds$Group<-relevel(dds$Group, "PBS")
+
+rld <- rlogTransformation(dds)
+
+rld.df<-as.data.frame(assay(rld))
+
+rld.m<-as.matrix(rld.df)
+
+matrix_D_MPF <- rld.m[,1:12]
+cl_D_MPF <- c(1,1,1,1,1,1,0,0,0,0,0,0)
+
+matrix_U_MPF <- rld.m[,c(7:18)]
+cl_U_MPF <- c(0,0,0,0,0,0,1,1,1,1,1,1)
+
+pheatmap(rld.df,  color = colorRampPalette(c("blue", "white", "magenta"))(100) ,
+ scale = "row", cluster_rows=T, show_rownames=F,
+annotation_colors = annot_colors, cluster_cols=T, annotation_col=coldata,
+ filename = paste(fig_path, "Microfiber  Hatmap rld.png", sep=""))
+ 
+  p.rld <- pca(rld.df, metadata = coldata,
+ removeVar = 0.1)
+ p.rld$metadata$samples<-rownames(coldata)
+ 
+  plot <- biplot(p.rld, colby = "Group",
+ lab = rownames(coldata$Group), colkey = annot_colors$Group, 
+    labSize = 5, pointSize = 8, sizeLoadingsNames = 8, legendPosition = "right", axisLabSize = 16, subtitleLabSize = 16,
+  legendLabSize = 16,legendTitleSize = 18,legendIconSize = 8,
+    ellipse = T,  xlim = c(-25,30), ylim = c(-30,35) )
+    
+    #xlabs = rownames(rld.df),lab = as.character(p.rld$metadata),lab = as.character(p.rld$metadata$samples),
+    ####,  xlim = c(-51000,120000), ylim = c(-75000,80000) )
+ 
+ save_figure(plot, "PCA Microfiber  rld count", width = 12, height = 10)
+ 
+#dds.t<-as_tibble(dds, colData=T)
+ 
+ res<-results(dds)
+ 
+ res.t<-as_tibble(res)
+ 
+ res.f<-as.data.frame(res)
+ 
+ res.m<-as.matrix(res)
+ 
+ 
+
+########################  D_MPF group  Sig2  ##################################
+
+res_D_MPF <- results(dds, contrast=c("Group", "D_MPF", "PBS"))
+
+res_D_MPF <- na.omit(res_D_MPF)
+
+res_D_MPF.f<-as.data.frame(res_D_MPF)
+
+write.csv(res_D_MPF,  file=paste(table_path, "Microfiber DESeq results D_MPF.csv", sep=""))
+
+res_D_MPF.sig2 = res_D_MPF[res_D_MPF$padj < 0.05 & abs(res_D_MPF$log2FoldChange) >= 1 ,]
+
+#duplicated(res_D_MPF.sig2$log2FoldChange)
+
+res_D_MPF.sig2$log2FoldChange<-res_D_MPF.sig2$log2FoldChange + runif(length(res_D_MPF.sig2$log2FoldChange), -1e-5, 1e-5)
+
+res_D_MPF.sig2$foldChange<-res_D_MPF.sig2$log2FoldChange^2
+
+res_D_MPF.sig2.UP<-res_D_MPF.sig2[res_D_MPF.sig2$log2FoldChange >= 1,]
+
+res_D_MPF.sig2.DN<-res_D_MPF.sig2[res_D_MPF.sig2$log2FoldChange <= -1,]
+
+res_D_MPF.sig2.f<-as.data.frame(res_D_MPF.sig2)
+
+res_D_MPF.sig2.UP.f<-as.data.frame(res_D_MPF.sig2.UP)
+
+res_D_MPF.sig2.DN.f<-as.data.frame(res_D_MPF.sig2.DN)
+
+write.csv(res_D_MPF.sig2,  file=paste(table_path, "Microfiber DESeq D_MPF 2fold FDR05.csv", sep=""))
+
+D_MPF.degs<-row.names(res_D_MPF.sig2)
+
+png(filename = paste(fig_path, "Volcano D_MPF vs PBS.png", sep=""), width=800, height = 800)  
+EnhancedVolcano(res_D_MPF,
+    lab = rownames(res_D_MPF),
+    x = 'log2FoldChange',
+    y = 'padj',
+    pCutoff = 10e-6,
+    FCcutoff = 6,
+    col=c('black', "royalblue1", 'tan4', "magenta"),
+    axisLabSize = 24,
+  title = NULL,
+  subtitle = NULL,
+  pointSize = 4,
+  captionLabSize = 18,
+  labSize = 7,
+  legendLabSize = 18,
+  legendIconSize = 10,
+  drawConnectors=T
+  
+    )
+dev.off()
+
+############## geneList  D_MPF by Sig2  ######################
+
+Gene._D_MPF_Sig2 <- AnnotationDbi::select(org.Hs.eg.db, keys=rownames(res_D_MPF.sig2.f),
+                 columns=c("ENTREZID"), keytype="SYMBOL")
+                 
+geneList_D_MPF_Sig2<- merge(Gene._D_MPF_Sig2,res_D_MPF.sig2.f,by.x="SYMBOL", by.y=0)
+
+d_D_MPF_Sig2 = geneList_D_MPF_Sig2[,4]
+
+names(d_D_MPF_Sig2) = geneList_D_MPF_Sig2[,2]
+
+d_D_MPF_Sig2<- d_D_MPF_Sig2[order(d_D_MPF_Sig2, decreasing = TRUE)]
+
+de_D_MPF_Sig2 <- names(d_D_MPF_Sig2)
+
+d_D_MPF_Sig2_FC_Symbol = geneList_D_MPF_Sig2[,9]
+
+names(d_D_MPF_Sig2_FC_Symbol) = geneList_D_MPF_Sig2[,1]
+
+d_D_MPF_Sig2_FC_Symbol<- d_D_MPF_Sig2_FC_Symbol[order(d_D_MPF_Sig2_FC_Symbol, decreasing = TRUE)]
+
+d_D_MPF_Sig2_Symbol = geneList_D_MPF_Sig2[,4]
+
+names(d_D_MPF_Sig2_Symbol) = geneList_D_MPF_Sig2[,2]
+
+d_D_MPF_Sig2_Symbol<- d_D_MPF_Sig2_Symbol[order(d_D_MPF_Sig2_Symbol, decreasing = TRUE)]
+
+                  
+              
+                 
+######################## INDIVIDUAL DEG PATHWAYS ANALYSES by D_MPF Sig2  #################################
+color_scale<-c(low="blue", mid="white", high="magenta", midpoint=0)
+#, name="Log2FC", .fun="gradientn", transform=NULL ),mid="white",
+
+  
+##############################  D_MPF all Sig2 DO #############################
+
+x_gse_D_MPF_Sig2 <- gseDO(d_D_MPF_Sig2)
+
+x_gse_D_MPF_Sig2<- setReadable(x_gse_D_MPF_Sig2, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_D_MPF_Sig2 <- importCP(x_gse_D_MPF_Sig2, type="gsea")
+
+DOgse_summary_D_MPF_Sig2<-as.data.frame(x_gse_D_MPF_Sig2)
+
+write.csv(DOgse_summary_D_MPF_Sig2,  file=paste(table_path, "DO gse D_MPF_Sig2.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_D_MPF_Sig2, foldChange = d_D_MPF_Sig2)+
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0) 
+save_figure(p1, "DO GSE Gene Concept D_MPF_Sig2", width = 8, height = 6)
+
+
+
+################### Rank Product Analysis  D_MPF  ##################################
+                 
+D_MPF_ranks<-RankProducts(m_D_MPF, cl_D_MPF, logged = F, na.rm = TRUE, gene.names = row.names(matrix_D_MPF),
+plot = FALSE, rand = NULL, calculateProduct = TRUE, MinNumOfValidPairs = NA,
+RandomPairs = NA, huge = FALSE, fast = TRUE, tail.time = 0.05)
+
+D_MPF_top<-topGene(D_MPF_ranks,cutoff=0.05,method="pfp",num.gene=NULL,logged=F,
+                    gene.names=row.names(m_D_MPF))
+                    
+D_MPF_top.f<-rbind(D_MPF_top$Table1, D_MPF_top$Table2)
+
+D_MPF_top.f[,3] <- apply(as.matrix(D_MPF_top.f[,3]), 1, FUN = function(x) 1/x)  
+
+write.csv(D_MPF_top.f,  file=paste(table_path, "D_MPF vs PBS Top UP DN RankProd.csv", sep=""))               
+                 
+D_MPF_top10<-topGene(D_MPF_ranks,cutoff=NULL,method="pfp",num.gene=10,logged=F,
+                    gene.names=row.names(m_D_MPF))
+                    
+D_MPF_top10_UD<-rbind(D_MPF_top10$Table1, D_MPF_top10$Table2)
+
+D_MPF_top10_UD.d<-merge(D_MPF_top10_UD, D_MPF_top.f, by.x=0, by.y=0)
+
+D_MPF_top10_UD.d <- D_MPF_top10_UD.d[,-c(2:6)]
+
+D_MPF_top10_UD.m<-merge(D_MPF_top10_UD, rld.m, by.x=0, by.y=0)
+
+row.names(D_MPF_top10_UD.m)<-D_MPF_top10_UD.m[,1]
+
+D_MPF_top10_UD.m<-D_MPF_top10_UD.m[,-c(1:6)]
+
+D_MPF_top_UD<-rbind(D_MPF_top$Table1, D_MPF_top$Table2)
+
+D_MPF_top_UP<-D_MPF_top$Table1
+
+D_MPF_top_DN<-D_MPF_top$Table2
+
+pheatmap(D_MPF_top10_UD.m, color = colorRampPalette(c("blue", "white", "magenta"))(100) ,scale = "row", cluster_rows=T, show_rownames=T, annotation_colors = annot_colors,
+         cluster_cols=T, annotation_col=coldata, filename = paste(fig_path, "Heatmap D_MPF top10 UP DN.png", sep=""))                
+                 
+write.csv(D_MPF_top10_UD.d,  file=paste(table_path, "D_MPF vs PBS Top10 UP DN RankProd.csv", sep="")) 
+
+Gene._D_MPF_Rank <- AnnotationDbi::select(org.Hs.eg.db, keys=rownames(D_MPF_top.f),
+                 columns=c("ENTREZID"), keytype="SYMBOL")
+                 
+geneList_D_MPF_Rank<- merge(Gene._D_MPF_Rank,D_MPF_top.f,by.x="SYMBOL", by.y=0)
+
+geneList_D_MPF_Rank<-merge(geneList_D_MPF_Rank,res_D_MPF.f, by.x="SYMBOL", by.y=0)
+
+d_D_MPF_Rank = geneList_D_MPF_Rank[,9]
+
+names(d_D_MPF_Rank) = geneList_D_MPF_Rank[,2]
+
+d_D_MPF_Rank<-d_D_MPF_Rank + runif(length(d_D_MPF_Rank), -1e-5, 1e-5)
+
+d_D_MPF_Rank<- d_D_MPF_Rank[order(d_D_MPF_Rank, decreasing = TRUE)]
+
+d_D_MPF_Rank_Symbol = geneList_D_MPF_Rank[,9]
+
+names(d_D_MPF_Rank_Symbol) = geneList_D_MPF_Rank[,1]
+
+d_D_MPF_Rank_Symbol<-d_D_MPF_Rank_Symbol + runif(length(d_D_MPF_Rank_Symbol), -1e-5, 1e-5)  
+
+d_D_MPF_Rank_Symbol<- d_D_MPF_Rank_Symbol[order(d_D_MPF_Rank_Symbol, decreasing = TRUE)]
+
+de_D_MPF_Rank <- names(d_D_MPF_Rank) 
+
+d_D_MPF_Rank_U<-d_D_MPF_Rank >= 0
+
+de_D_MPF_Rank_U<-names(d_D_MPF_Rank_U)
+
+d_D_MPF_Rank_D<-d_D_MPF_Rank < 0
+
+de_D_MPF_Rank_D<-names(d_D_MPF_Rank_D)              
+                 
+ ##############################  D_MPF all Rank DO #############################
+
+x_gse_D_MPF_Rank_DO <- gseDO(d_D_MPF_Rank)
+
+x_gse_D_MPF_Rank_DO<- setReadable(x_gse_D_MPF_Rank_DO, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_D_MPF_Rank_DO <- importCP(x_gse_D_MPF_Rank_DO, type="gsea")
+
+gse_summary_D_MPF_Rank_DO<-as.data.frame(x_gse_D_MPF_Rank_DO)
+
+write.csv(gse_summary_D_MPF_Rank_DO,  file=paste(table_path, "DO gse D_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_D_MPF_Rank_DO, foldChange = d_D_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0) 
+
+save_figure(p1, "DO GSE Gene Concept D_MPF_Rank", width = 8, height = 6)
+
+ ##############################  D_MPF all Rank KEGG #############################
+ 
+x_gse_D_MPF_Rank_KEGG <- gseKEGG(d_D_MPF_Rank)
+
+x_gse_D_MPF_Rank_KEGG<- setReadable(x_gse_D_MPF_Rank_KEGG, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_D_MPF_Rank_KEGG <- importCP(x_gse_D_MPF_Rank_KEGG, type="gsea")
+
+gse_summary_D_MPF_Rank_KEGG<-as.data.frame(x_gse_D_MPF_Rank_KEGG)
+
+write.csv(gse_summary_D_MPF_Rank_KEGG,  file=paste(table_path, "KEGG gse D_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_D_MPF_Rank_KEGG, foldChange = d_D_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+
+save_figure(p1, "KEGG GSE Gene Concept D_MPF_Rank", width = 8, height = 6)
+
+##############################  D_MPF all Rank GO #############################
+x_gse_D_MPF_Rank_GO <- gseGO(d_D_MPF_Rank, OrgDb = org.Hs.eg.db)
+
+x_gse_D_MPF_Rank_GO<- setReadable(x_gse_D_MPF_Rank_GO, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_D_MPF_Rank_GO <- importCP(x_gse_D_MPF_Rank_GO, type="gsea")
+
+gse_summary_D_MPF_Rank_GO<-as.data.frame(x_gse_D_MPF_Rank_GO)
+
+write.csv(gse_summary_D_MPF_Rank_GO,  file=paste(table_path, "GO gse D_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_D_MPF_Rank_GO, foldChange = d_D_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+
+save_figure(p1, "GO GSE Gene Concept D_MPF_Rank", width = 8, height = 6)
+
+##############################  D_MPF all Rank PC #############################
+
+#x_gse_D_MPF_Rank_PC <- gsePC(d_D_MPF_Rank_Symbol)
+#
+#x_gse_D_MPF_Rank_PC<- setReadable(x_gse_D_MPF_Rank_PC, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+#
+#x_GSEA_D_MPF_Rank_PC <- importCP(x_gse_D_MPF_Rank_PC, type="gsea")
+#
+#gse_summary_D_MPF_Rank_PC<-as.data.frame(x_gse_D_MPF_Rank_PC)
+#
+#write.csv(gse_summary_D_MPF_Rank_PC,  file=paste(table_path, "PC gse D_MPF_Rank.csv", sep=""))
+#
+#options(enrichplot.colours = color_scale)                
+#                                  
+#p1 <- cnetplot(x_gse_D_MPF_Rank_PC, foldChange = dD_MPF_Rank)+ 
+#scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+#
+#save_figure(p1, "PC GSE Gene Concept D_MPF_Rank", width = 8, height = 6)
+
+##############################  D_MPF all Rank WP #############################
+x_gse_D_MPF_Rank_WP <- gseWP(d_D_MPF_Rank, organism = "Homo sapiens")
+
+x_gse_D_MPF_Rank_WP<- setReadable(x_gse_D_MPF_Rank_WP, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_D_MPF_Rank_WP <- importCP(x_gse_D_MPF_Rank_WP, type="gsea")
+
+gse_summary_D_MPF_Rank_WP<-as.data.frame(x_gse_D_MPF_Rank_WP)
+
+write.csv(gse_summary_D_MPF_Rank_WP,  file=paste(table_path, "WP gse D_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_D_MPF_Rank_WP, foldChange = d_D_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+
+save_figure(p1, "WP GSE Gene Concept D_MPF_Rank", width = 8, height = 6)
+
+#############################################################################
+
+########################  U_MPF group  Sig2  ##################################
+
+res_U_MPF <- results(dds, contrast=c("Group", "U_MPF", "PBS"))
+
+res_U_MPF <- na.omit(res_U_MPF)
+
+res_U_MPF.f<-as.data.frame(res_U_MPF)
+
+write.csv(res_U_MPF,  file=paste(table_path, "Microfiber DESeq results U_MPF.csv", sep=""))
+
+res_U_MPF.sig2 = res_U_MPF[res_U_MPF$padj < 0.05 & abs(res_U_MPF$log2FoldChange) >= 1 ,]
+
+#duplicated(res_U_MPF.sig2$log2FoldChange)
+
+res_U_MPF.sig2$log2FoldChange<-res_U_MPF.sig2$log2FoldChange + runif(length(res_U_MPF.sig2$log2FoldChange), -1e-5, 1e-5)
+
+res_U_MPF.sig2$foldChange<-res_U_MPF.sig2$log2FoldChange^2
+
+res_U_MPF.sig2.UP<-res_U_MPF.sig2[res_U_MPF.sig2$log2FoldChange >= 1,]
+
+res_U_MPF.sig2.DN<-res_U_MPF.sig2[res_U_MPF.sig2$log2FoldChange <= -1,]
+
+res_U_MPF.sig2.f<-as.data.frame(res_U_MPF.sig2)
+
+res_U_MPF.sig2.UP.f<-as.data.frame(res_U_MPF.sig2.UP)
+
+res_U_MPF.sig2.DN.f<-as.data.frame(res_U_MPF.sig2.DN)
+
+write.csv(res_U_MPF.sig2,  file=paste(table_path, "Microfiber DESeq U_MPF 2fold FDR05.csv", sep=""))
+
+U_MPF.degs<-row.names(res_U_MPF.sig2)
+
+png(filename = paste(fig_path, "Volcano U_MPF vs PBS.png", sep=""), width=800, height = 800)  
+EnhancedVolcano(res_U_MPF,
+    lab = rownames(res_U_MPF),
+    x = 'log2FoldChange',
+    y = 'padj',
+    pCutoff = 10e-6,
+    FCcutoff = 6,
+    col=c('black', "royalblue1", 'tan4', "magenta"),
+    axisLabSize = 24,
+  title = NULL,
+  subtitle = NULL,
+  pointSize = 4,
+  captionLabSize = 18,
+  labSize = 7,
+  legendLabSize = 18,
+  legendIconSize = 10,
+  drawConnectors=T
+  
+    )
+dev.off()
+
+############## geneList  U_MPF by Sig2  ######################
+
+Gene._U_MPF_Sig2 <- AnnotationDbi::select(org.Hs.eg.db, keys=rownames(res_U_MPF.sig2.f),
+                 columns=c("ENTREZID"), keytype="SYMBOL")
+                 
+geneList_U_MPF_Sig2<- merge(Gene._U_MPF_Sig2,res_U_MPF.sig2.f,by.x="SYMBOL", by.y=0)
+
+d_U_MPF_Sig2 = geneList_U_MPF_Sig2[,4]
+
+names(d_U_MPF_Sig2) = geneList_U_MPF_Sig2[,2]
+
+d_U_MPF_Sig2<- d_U_MPF_Sig2[order(d_U_MPF_Sig2, decreasing = TRUE)]
+
+de_U_MPF_Sig2 <- names(d_U_MPF_Sig2)
+
+d_U_MPF_Sig2_FC_Symbol = geneList_U_MPF_Sig2[,9]
+
+names(d_U_MPF_Sig2_FC_Symbol) = geneList_U_MPF_Sig2[,1]
+
+d_U_MPF_Sig2_FC_Symbol<- d_U_MPF_Sig2_FC_Symbol[order(d_U_MPF_Sig2_FC_Symbol, decreasing = TRUE)]
+
+d_U_MPF_Sig2_Symbol = geneList_U_MPF_Sig2[,4]
+
+names(d_U_MPF_Sig2_Symbol) = geneList_U_MPF_Sig2[,2]
+
+d_U_MPF_Sig2_Symbol<- d_U_MPF_Sig2_Symbol[order(d_U_MPF_Sig2_Symbol, decreasing = TRUE)]
+
+                  
+              
+                 
+######################## INDIVIDUAL DEG PATHWAYS ANALYSES by U_MPF Sig2  #################################
+color_scale<-c(low="blue", mid="white", high="magenta", midpoint=0)
+#, name="Log2FC", .fun="gradientn", transform=NULL ),mid="white",
+
+  
+##############################  U_MPF all Sig2 DO #############################
+
+x_gse_U_MPF_Sig2 <- gseDO(d_U_MPF_Sig2)
+
+x_gse_U_MPF_Sig2<- setReadable(x_gse_U_MPF_Sig2, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_U_MPF_Sig2 <- importCP(x_gse_U_MPF_Sig2, type="gsea")
+
+DOgse_summary_U_MPF_Sig2<-as.data.frame(x_gse_U_MPF_Sig2)
+
+write.csv(DOgse_summary_U_MPF_Sig2,  file=paste(table_path, "DO gse U_MPF_Sig2.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_U_MPF_Sig2, foldChange = d_U_MPF_Sig2)+
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0) 
+save_figure(p1, "DO GSE Gene Concept U_MPF_Sig2", width = 8, height = 6)
+
+
+
+################### Rank Product Analysis  U_MPF  ##################################
+                 
+U_MPF_ranks<-RankProducts(m_U_MPF, cl_U_MPF, logged = F, na.rm = TRUE, gene.names = row.names(matrix_U_MPF),
+plot = FALSE, rand = NULL, calculateProduct = TRUE, MinNumOfValidPairs = NA,
+RandomPairs = NA, huge = FALSE, fast = TRUE, tail.time = 0.05)
+
+U_MPF_top<-topGene(U_MPF_ranks,cutoff=0.05,method="pfp",num.gene=NULL,logged=F,
+                    gene.names=row.names(m_U_MPF))
+                    
+U_MPF_top.f<-rbind(U_MPF_top$Table1, U_MPF_top$Table2)
+
+U_MPF_top.f[,3] <- apply(as.matrix(U_MPF_top.f[,3]), 1, FUN = function(x) 1/x)  
+
+write.csv(U_MPF_top.f,  file=paste(table_path, "U_MPF vs PBS Top UP DN RankProd.csv", sep=""))               
+                 
+U_MPF_top10<-topGene(U_MPF_ranks,cutoff=NULL,method="pfp",num.gene=10,logged=F,
+                    gene.names=row.names(m_U_MPF))
+                    
+U_MPF_top10_UD<-rbind(U_MPF_top10$Table1, U_MPF_top10$Table2)
+
+U_MPF_top10_UD.d<-merge(U_MPF_top10_UD, U_MPF_top.f, by.x=0, by.y=0)
+
+U_MPF_top10_UD.d <- U_MPF_top10_UD.d[,-c(2:6)]
+
+U_MPF_top10_UD.m<-merge(U_MPF_top10_UD, rld.m, by.x=0, by.y=0)
+
+row.names(U_MPF_top10_UD.m)<-U_MPF_top10_UD.m[,1]
+
+U_MPF_top10_UD.m<-U_MPF_top10_UD.m[,-c(1:6)]
+
+U_MPF_top_UD<-rbind(U_MPF_top$Table1, U_MPF_top$Table2)
+
+U_MPF_top_UP<-U_MPF_top$Table1
+
+U_MPF_top_DN<-U_MPF_top$Table2
+
+pheatmap(U_MPF_top10_UD.m, color = colorRampPalette(c("blue", "white", "magenta"))(100) ,scale = "row", cluster_rows=T, show_rownames=T, annotation_colors = annot_colors,
+         cluster_cols=T, annotation_col=coldata, filename = paste(fig_path, "Heatmap U_MPF top10 UP DN.png", sep=""))                
+                 
+write.csv(U_MPF_top10_UD.d,  file=paste(table_path, "U_MPF vs PBS Top10 UP DN RankProd.csv", sep="")) 
+
+Gene._U_MPF_Rank <- AnnotationDbi::select(org.Hs.eg.db, keys=rownames(U_MPF_top.f),
+                 columns=c("ENTREZID"), keytype="SYMBOL")
+                 
+geneList_U_MPF_Rank<- merge(Gene._U_MPF_Rank,U_MPF_top.f,by.x="SYMBOL", by.y=0)
+
+geneList_U_MPF_Rank<-merge(geneList_U_MPF_Rank,res_U_MPF.f, by.x="SYMBOL", by.y=0)
+
+d_U_MPF_Rank = geneList_U_MPF_Rank[,9]
+
+names(d_U_MPF_Rank) = geneList_U_MPF_Rank[,2]
+
+d_U_MPF_Rank<-d_U_MPF_Rank + runif(length(d_U_MPF_Rank), -1e-5, 1e-5)
+
+d_U_MPF_Rank<- d_U_MPF_Rank[order(d_U_MPF_Rank, decreasing = TRUE)]
+
+d_U_MPF_Rank_Symbol = geneList_U_MPF_Rank[,9]
+
+names(d_U_MPF_Rank_Symbol) = geneList_U_MPF_Rank[,1]
+
+d_U_MPF_Rank_Symbol<-d_U_MPF_Rank_Symbol + runif(length(d_U_MPF_Rank_Symbol), -1e-5, 1e-5)  
+
+d_U_MPF_Rank_Symbol<- d_U_MPF_Rank_Symbol[order(d_U_MPF_Rank_Symbol, decreasing = TRUE)]
+
+de_U_MPF_Rank <- names(d_U_MPF_Rank)
+
+d_U_MPF_Rank_U<-d_U_MPF_Rank>=0
+
+de_U_MPF_Rank_U<-names(d_U_MPF_Rank_U)
+
+d_U_MPF_Rank_D<-d_U_MPF_Rank<0
+
+de_U_MPF_Rank_D<-names(d_U_MPF_Rank_D)
+             
+                 
+ ##############################  U_MPF all Rank DO #############################
+
+x_gse_U_MPF_Rank_DO <- gseDO(d_U_MPF_Rank)
+
+x_gse_U_MPF_Rank_DO<- setReadable(x_gse_U_MPF_Rank_DO, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_U_MPF_Rank_DO <- importCP(x_gse_U_MPF_Rank_DO, type="gsea")
+
+gse_summary_U_MPF_Rank_DO<-as.data.frame(x_gse_U_MPF_Rank_DO)
+
+write.csv(gse_summary_U_MPF_Rank_DO,  file=paste(table_path, "DO gse U_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_U_MPF_Rank_DO, foldChange = d_U_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0) 
+
+save_figure(p1, "DO GSE Gene Concept U_MPF_Rank", width = 8, height = 6)
+
+ ##############################  U_MPF all Rank KEGG #############################
+ 
+x_gse_U_MPF_Rank_KEGG <- gseKEGG(d_U_MPF_Rank)
+
+x_gse_U_MPF_Rank_KEGG<- setReadable(x_gse_U_MPF_Rank_KEGG, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+#x_GSEA_U_MPF_Rank_KEGG <- importCP(x_gse_U_MPF_Rank_KEGG, type="gsea")
+
+gse_summary_U_MPF_Rank_KEGG<-as.data.frame(x_gse_U_MPF_Rank_KEGG)
+
+write.csv(gse_summary_U_MPF_Rank_KEGG,  file=paste(table_path, "KEGG gse U_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_U_MPF_Rank_KEGG, foldChange = d_U_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+
+save_figure(p1, "KEGG GSE Gene Concept U_MPF_Rank", width = 8, height = 6)
+
+##############################  U_MPF all Rank GO #############################
+x_gse_U_MPF_Rank_GO <- gseGO(d_U_MPF_Rank, OrgDb = org.Hs.eg.db)
+
+x_gse_U_MPF_Rank_GO<- setReadable(x_gse_U_MPF_Rank_GO, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_U_MPF_Rank_GO <- importCP(x_gse_U_MPF_Rank_GO, type="gsea")
+
+gse_summary_U_MPF_Rank_GO<-as.data.frame(x_gse_U_MPF_Rank_GO)
+
+write.csv(gse_summary_U_MPF_Rank_GO,  file=paste(table_path, "GO gse U_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_U_MPF_Rank_GO, foldChange = d_U_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+
+save_figure(p1, "GO GSE Gene Concept U_MPF_Rank", width = 8, height = 6)
+
+##############################  U_MPF all Rank PC #############################
+
+#x_gse_U_MPF_Rank_PC <- gsePC(d_U_MPF_Rank_Symbol)
+#
+#x_gse_U_MPF_Rank_PC<- setReadable(x_gse_U_MPF_Rank_PC, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+#
+#x_GSEA_U_MPF_Rank_PC <- importCP(x_gse_U_MPF_Rank_PC, type="gsea")
+#
+#gse_summary_U_MPF_Rank_PC<-as.data.frame(x_gse_U_MPF_Rank_PC)
+#
+#write.csv(gse_summary_U_MPF_Rank_PC,  file=paste(table_path, "PC gse U_MPF_Rank.csv", sep=""))
+#
+#options(enrichplot.colours = color_scale)                
+#                                  
+#p1 <- cnetplot(x_gse_U_MPF_Rank_PC, foldChange = d_U_MPF_Rank)+ 
+#scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+#
+#save_figure(p1, "PC GSE Gene Concept U_MPF_Rank", width = 8, height = 6)
+
+##############################  U_MPF all Rank WP #############################
+x_gse_U_MPF_Rank_WP <- gseWP(d_U_MPF_Rank, organism = "Homo sapiens")
+
+x_gse_U_MPF_Rank_WP<- setReadable(x_gse_U_MPF_Rank_WP, OrgDb = org.Hs.eg.db, keyType="ENTREZID")
+
+x_GSEA_U_MPF_Rank_WP <- importCP(x_gse_U_MPF_Rank_WP, type="gsea")
+
+gse_summary_U_MPF_Rank_WP<-as.data.frame(x_gse_U_MPF_Rank_WP)
+
+write.csv(gse_summary_U_MPF_Rank_WP,  file=paste(table_path, "WP gse U_MPF_Rank.csv", sep=""))
+
+options(enrichplot.colours = color_scale)                
+                                  
+p1 <- cnetplot(x_gse_U_MPF_Rank_WP, foldChange = d_U_MPF_Rank)+ 
+scale_colour_gradient2(low="blue", high="magenta", midpoint=0)
+
+save_figure(p1, "WP GSE Gene Concept U_MPF_Rank", width = 8, height = 6)
